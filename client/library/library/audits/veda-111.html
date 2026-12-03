@@ -1,0 +1,49 @@
+<page
+  clientName="Veda Labs"
+  reportDate="December 3rd, 2026"
+  auditTitle="Veda A-111"
+  auditVersion="1.0.0"
+  repoUrl="https://github.com/Veda-Labs/boring-vault-private"
+  layout="/library/audits/_layout.html"
+  issueSummaryFormat="legacy"
+  customRepoInfo
+>
+
+<content-for name="schedule">
+  The audit was performed by the Macro security team on December 3rd, 2026.
+</content-for>
+
+<content-for name="spec">
+  <ul>
+    <li>The description of <a href="{{page.repoUrl}}/pull/203" target="_blank" class="text-blue-500 hover:underline">PR 203</a>.</li>
+    <li>The previous audit of <code>NoSelfCallGuard</code> (Veda A-108).</li>
+    <li>Source and runtime code of Safe’s MultiSendCallOnly v1.3.0, v1.4.1 and v1.5.0, and the canonical Safe 1.3.0, 1.4.1 and SafeL2 1.5.0 singletons.</li>
+  </ul>
+</content-for>
+
+<content-for name="repo-info">
+  <ul>
+    <li class="break-words break-all">
+      <b>Repository:</b>
+      <a href="{{page.repoUrl}}" target="_blank" class="text-blue-500 hover:underline">boring-vault-private</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Pull Request:</b>
+      <a href="{{page.repoUrl}}/pull/203" target="_blank" class="text-blue-500 hover:underline">PR 203</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Commit Hash:</b>
+      <code>ee420e9f324b74ba1f85d72e0c21bc5a0959e23d</code>
+    </li>
+  </ul>
+</content-for>
+
+<content-for name="source-code">
+  <p>Specifically, we audited the following contract:</p>
+
+  <template type="file-hashes">
+    c3b05a569544c863c5decdd76027a8562874785729ecef7d6eee0f4677531ebf  src/base/Governance/NoSelfCallGuard.sol
+  </template>
+</content-for>
+
+</page>
