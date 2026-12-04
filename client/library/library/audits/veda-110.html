@@ -1,0 +1,117 @@
+<page
+  clientName="Veda Labs"
+  reportDate="December 4th, 2026"
+  auditTitle="Veda A-110"
+  auditVersion="1.0.0"
+  repoUrl="https://github.com/Veda-Labs/Earn-Vault"
+  layout="/library/audits/_layout.html"
+  issueSummaryFormat="legacy"
+  customRepoInfo
+>
+
+<content-for name="schedule">
+  The audit was performed by the Macro security team from November 25th, 2026 to December 1st, 2026.
+</content-for>
+
+<content-for name="spec">
+  <ul>
+    <li>The description of <a href="{{page.repoUrl}}/pull/1" target="_blank" class="text-blue-500 hover:underline">PR 1</a> and the fixes from its internal review in <a href="{{page.repoUrl}}/pull/8" target="_blank" class="text-blue-500 hover:underline">PR 8</a>.</li>
+    <li>Veda’s design document for shared vault stacks, <a href="{{page.repoUrl}}/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/docs/earn/modules/veda-shared-stacks.md" target="_blank" class="text-blue-500 hover:underline">veda-shared-stacks.md</a>.</li>
+    <li>The audit brief provided by Veda, including its trust model and known and accepted risks.</li>
+  </ul>
+  <h2 id="tmaar">Trust Model, Assumptions, and Accepted Risks (TMAAR)</h2>
+    <template type="audit-markdown">
+        Each entity in the system operates under a specific set of trust assumptions. Risks listed here are not necessarily vulnerabilities; they are the explicit conditions the protocol must hold for correct operation.
+
+        Scope: `src/earn/engines/veda/shared/` (VedaStackFactory, VedaRoleGranter, VedaVaultRegistry, VedaForwarderSteward, VedaStackDeployers) and `IVedaVaultRegistry`, at commit `eb0173b`. This is a pre deployment audit: no contracts are deployed, so every label below is by design and no holder was verified onchain.
+
+        The in scope contracts hold no funds. They decide which contracts receive two RolesAuthority roles on a Veda BoringVault, and with which settings each Earn stack is built. Every value risk therefore runs through those roles and settings.
+
+        ## Trusted Entities
+
+        ### Veda BoringVault and RolesAuthority
+        The root of trust for the whole system. The RolesAuthority decides every Earn permission, and its owner, together with the BoringVault's owner, already holds full custody power over the vault. The shared stack contracts add no custody path of their own: `VedaRoleGranter` can only call `setUserRole` for two fixed roles, and refuses to grant a role that reaches the vault's `manage`, `enter`, `exit`, `setBeforeTransferHook`, `setAuthority` or `transferOwnership`, or the RolesAuthority's own administration. 
+
+        ### Veda Teller, Accountant, Queue and stock solver
+        The Teller's `bulkDeposit` and `bulkWithdraw` skip the share lock for any account holding the Engine role. Every Earn deposit and exit is therefore priced at the Accountant's current rate with no hold period, and anyone a stack admits can enter before a rate update and leave after it at the expense of every other BoringVault holder. The Accountant is integrity bearing: the size and predictability of its updates bound what that timing can extract. The Queue and stock solver are liveness bearing for queued exits. `VedaVaultRegistry` checks the wiring of a published tuple (the Teller and Accountant point at the vault, the Teller can mint and burn, a Queue comes with a solver), not the modules' code.
+
+        ### Tempo TIP-403 registry and EarnShare transfer policy
+        Decides who may hold, send and receive a stack's EarnShare, and so who may deposit. The policy id is fixed when the core is deployed, because `EarnFactory` gives up the EarnShare admin role. The policy's own administrator can change membership at any time.
+
+        ### Released Earn contracts
+        `EarnFactory`, `EarnVault`, `EarnFees`, `EarnShare`, `VedaEngine` and `VedaForwardingSolver` are unchanged and outside this review, but load bearing. Two of their properties shape this trust model: `EarnVault.migrateEngine()` accepts any engine bound to it, and `EarnFactory` is open to anyone, so a core can be created ahead of a pending `finalizeStack` (accepted by the client).
+
+        ### Engine and forwarder deployers
+        Stateless and open to anyone. An engine or forwarder they deploy holds no role. Because `VedaVaultRegistry.engine()` returns its caller, any engine can bind to any EarnVault, so binding proves nothing and the Engine role is the only gate. The factory's code hash pins on the deployers compare two values from the same constructor input (I-1).
+
+        ## Protocol Governance
+
+        ### Vault administrator (BoringVault owner, or owner of its authority)
+        Publishes the module tuple on `VedaVaultRegistry`; reinstates revoked engines and forwarders, resumes registrations, rotates the factory operator, sets `requiredStackOwner` and closes the factory to new stacks. It also passes every pauser check. It is trusted to publish only reviewed modules, to keep the Engine and Forwarder roles narrow, and to respond to incidents. If compromised, the vault's custody is lost regardless of these contracts. Holder intended to be a timelock or multisig; not confirmed.
+
+        ### RolesAuthority owner
+        Names and unnames factories on `VedaRoleGranter`, and keeps every other RolesAuthority administration function. Naming a factory is what lets an operator key grant roles; reviewing a factory's code before naming it is an off chain step. A factory that is unnamed can neither grant nor revoke, and the roles its stacks hold remain until the owner clears them.
+
+        ## Protocol Roles
+
+        ### Factory operator (VedaStackFactory)
+        Builds every stack (`createStack`, `deployEngine`, `finalizeStack`), every migration candidate (`deployMigrationEngine`) and further forwarding solvers (`deployForwarder`). It chooses each stack's owner (unless `requiredStackOwner` is set), fees, controls, transfer policy and `maxRateAge`, and names the target of a migration. The client assumes this key is leaked. It never reaches the registry, the granter's configuration, another stack's settings or vault custody. If misused, it can build stacks open to any depositor, which allows value extraction from every BoringVault holder by timing Accountant updates; fees do not reduce that loss, they only split the gain. The administrator can fix a stack's owner but not its transfer policy, and a migration candidate can be bound to a contract that is not an EarnVault, so a policy restriction would also need to cover that path (L-3). Engines it leaves pending can be finalized with its settings after a rotation (L-2). Safeguards: pausers can stop every operator call at once, discard pending engines and revoke built ones; the administrator rotates the key.
+
+        ### Pausers (VedaStackFactory)
+        Accounts the BoringVault's authority lets call `revokeEngine`, `revokeForwarder`, `pauseRegistrations` and `discardEngine` on the factory. They can only reduce: revoking stops a stack's deposits, immediate exits and new queued requests until the administrator reinstates it, and pausing stops all operator activity. Misuse is a liveness harm, including freezing honest immediate exits on a revoked stack. Revocation is narrower than the documentation states: it acts on one engine in one factory's records, so previous engines, candidates finalized earlier and engines on a second named factory keep or can regain the Engine role without the administrator (M-1). Pauser capabilities are configured per factory address.
+
+        ### Stack owner (EarnVault operator and engine owner)
+        Receives each stack built for it. They can migrate the pool between engines, set the fees and controls, activate published modules, change `maxRateAge` while deposits are paused, admit forwarders and sweep dust, and finalize migration candidates for its EarnVault. The client treats it as hostile. It is trusted by its own depositors for those settings. Toward the wider BoringVault it can only act through the Engine role its stack holds, but it can undo a revocation by migrating back to an earlier engine that still holds the role (M-1). `requiredStackOwner` fixes who this is at build and migration time, not what it does afterwards.
+
+        ### Engine role holders
+        Engines the factory built and the granter admitted. They may call the Teller's bulk deposit and withdraw and the Queue's request and cancellation, which is the share lock bypass. Each engine only acts when its bound EarnVault calls it, so its reach is set by who that EarnVault admits. Whether the role reaches anything else depends on the role census.
+
+        ### Forwarder role holders and forwarding solvers
+        Forwarding solvers built by a named factory may call the stock solver's `boringRedeemSolve`. Each is fixed to one engine and pays each request's recorded owner, and settles nothing until the engine's owner admits it and a listed solver triggers it. They keep their role when their engine is revoked, so open queued requests still settle.
+
+        ### Steward owner (VedaForwarderSteward)
+        Keeps the list of solvers every forwarder approves, sets forwarder treasuries, rescues surplus to them, and releases or accepts forwarders. Holder intended to be a Safe. If misused, it can stall queued settlement through forwarders by emptying the list, and an empty list also makes every factory build with a Queue revert. Rescued value is limited to rounding surplus. `seed` and `prune` are open to anyone but only move a forwarder toward the list.
+
+        ### Transfer policy administrator (per stack)
+        Chosen by the operator, either as a new whitelist administrator or as an existing policy id; zero means anyone. Controls which accounts may deposit into the stack and hold its shares. This is the setting that decides who can time Accountant updates through the stack.
+
+        ### Off chain operator service and solver bots
+        The operator service submits builds under job ids; job ids are not namespaced by operator, so ids a leaked key used before rotation can collide with the service's next ones (L-2). Solver bots only trigger settlement and cannot change where funds go.
+
+    </template>
+</content-for>
+
+<content-for name="repo-info">
+  <ul>
+    <li class="break-words break-all">
+      <b>Repository:</b>
+      <a href="{{page.repoUrl}}" target="_blank" class="text-blue-500 hover:underline">Earn-Vault</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Pull Request:</b>
+      <a href="{{page.repoUrl}}/pull/1" target="_blank" class="text-blue-500 hover:underline">PR 1</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Commit Hash:</b>
+      <code>eb0173b983031449fb99e5bcda12c4d7356149b6</code>
+    </li>
+  </ul>
+</content-for>
+
+<content-for name="source-code">
+  <p>Specifically, we audited the following contracts and interfaces:</p>
+
+  <template type="file-hashes">
+    7b8179d3f03445bcccb5a12768023a9c02d241796c625aaf57ceee7657919b37  src/earn/engines/veda/shared/VedaForwarderSteward.sol
+    02fd0a7d5ec9998219ca2eeaa6ea85a90f72264c77e437414219ee4ff3ad9be1  src/earn/engines/veda/shared/VedaRoleGranter.sol
+    b3312230c280d8cff7e17ae6e5ca3502c8caaf1c6fef1b970e7f915473f88fac  src/earn/engines/veda/shared/VedaStackDeployers.sol
+    0a7665116f092f3c338b662c0d9aea3c54e247933975afae0fb1fc50a9217a2a  src/earn/engines/veda/shared/VedaStackFactory.sol
+    3121dbad47b712cf826c4e9c81c0acb1ce6b976c20a869b4ec008ffcf7e9799a  src/earn/engines/veda/shared/VedaVaultRegistry.sol
+    f02edef07963deb1a2475ca35bb90f27930d2b9ea2f0d3346fd698a206d047da  src/interfaces/earn/engines/IVedaVaultRegistry.sol
+    6ef69cd32e44f0d7487e4641df7b85f012ea74911c21fefa2691272c23e7c774  src/interfaces/external/tempo/ITIP403PolicyCreator.sol
+    fe7b79cbfd976fa32458e3193a7c4dbb22ebbd31a089f792ee816f2f8ee84c18  src/interfaces/external/veda/IBoringSettlement.sol
+    6c793f017ca77077ddcfd7e22fb193cefba419087a4c6f1ea81eaea19185863d  src/interfaces/external/veda/IRolesAuthority.sol
+  </template>
+</content-for>
+
+</page>
