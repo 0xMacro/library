@@ -1,0 +1,304 @@
+<item>
+  <field name="topic">Access Control</field>
+  <field name="impact">medium</field>
+  <field name="chance">medium</field>
+  <field name="status">ack</field>
+  <field name="content">
+    ## [M-1] Revoked stack can regain the Engine role without the administrator reinstating it
+
+    In `VedaStackFactory.sol`, the `revokeEngine()` function is the pausers' way to stop a stack, and only the vault's administrator can undo it through `reinstateEngine()`. The natspec and the shared stacks documentation state that a revoked stack gets no replacement engine until the administrator reinstates it. `_migrationOperator()` function enforces this with a single check on the source engine:
+
+    ```solidity
+    oldEngine = target.engine();
+    if (oldEngine.code.length == 0 || IEarnEngine(oldEngine).earnVault() != earnVault) {
+        revert InvalidMigrationSource(earnVault, oldEngine);
+    }
+    // Revoking a stack stops the stack, not one engine of it: it gets no replacement here until
+    // the administrator reinstates it.
+    if (_stacks[oldEngine].status == EngineStatus.Revoked) revert EngineNotActive(oldEngine);
+    ```
+
+    Reference: [VedaStackFactory.sol#L794-800](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L794-L800)
+
+    However, this check is mapped on the engine that the target vault names when the call is made, and looked up in this factory's own records, rather than on the stack itself. Both can change without the administrator:
+
+    - The EarnVault's operator controls which engine it names. `EarnVault.migrateEngine()` accepts any engine that reports the EarnVault as its `earnVault()`. When the old engine holds no raw shares, it skips the redemption leg and never calls that engine. Since `VedaVaultRegistry.engine()` returns its caller, anyone can deploy a `VedaEngine` on the vault's registry through the open `VedaEngineDeployer` and bind it to any EarnVault. The operator can therefore move an empty revoked stack onto an engine the factory has no record of.
+    - Records are kept per factory, while the role granter accepts every named factory, and the documented factory replacement keeps two factories named at once. A second factory has no record of an engine the first one revoked.
+
+    ```solidity
+    function engine() external view returns (address) {
+        return msg.sender;
+    }
+    ```
+
+    Reference: [VedaVaultRegistry.sol#L96-98](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaVaultRegistry.sol#L96-L98)
+
+    ```solidity
+    if (IEarnEngine(newEngine).earnVault() != address(this)) revert EngineEarnVaultMismatch();
+    ...
+    if (oldRawEngineShares != 0) {
+        ...
+        uint256 reportedAssetsMoved = IEarnEngineRedeem(oldEngine).redeem(oldRawEngineShares, address(this), 0);
+        ...
+    }
+    ```
+
+    Reference: [EarnVault.sol#L1250-1272](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/core/EarnVault.sol#L1250-L1272)
+
+    With the stack's owner `O` as the EarnVault's operator, `E1` the revoked engine, and `C` the final migrated candidate engine:
+
+    ```
+       pauser revokes E1        O binds Ex and             operator deploys C,        O finalizes C,
+       E1 loses its role        migrates E1 -> Ex          source is Ex with no       C gets the Engine role,
+                                (empty pool, E1 unused)    record, check passes       O migrates Ex -> C
+     ──────┼──────────────────────────┼──────────────────────────┼──────────────────────────┼──────────▶ time
+           t0                         t1                         t2                         t3
+    ```
+
+    The same EarnVault and EarnShare then accept deposits again through an engine that holds the Engine role. That restores the lock-free entry and exit the revocation was meant to stop, while `stack(E1).status` still reads `Revoked`. With a second factory named, the hop at `t1` is not needed: the operator deploys the candidate on the second factory directly.
+
+    When the revoked engine still holds venue shares, `migrateEngine()` cannot redeem them through the Teller and the pool cannot move. In the second factory case, however, the candidate is still granted the Engine role on finalization. Separately, `revokeEngine()` leaves the stack's forwarders authorized so that queued requests open at revocation still settle. Once they have, a stack that held funds at revocation can be left empty, which is all the hop through `Ex` above requires.
+
+    `revokeEngine()` also leaves alone any migration candidate already finalized for the stack. Such a candidate keeps its Engine role, and on an empty pool the stack's owner can migrate into it right after the revocation with no further operator call. A candidate still pending at revocation is refused, since `finalizeMigrationEngine()` repeats the source check. The factory keeps no onchain index of an EarnVault's candidates, so a pauser must find them from `MigrationEnginePrepared` events and revoke each one separately.
+
+    The same applies in the other direction, to engines the EarnVault has already migrated away from. Nothing removes an engine's role when its EarnVault stops using it: after a normal migration from `E1` to `C`, `E1` is still `Active` in the factory, still holds the Engine role, and still reports the EarnVault as its `earnVault()`, so `migrateEngine()` accepts it again. When a pauser revokes `C`, the engine the EarnVault names, the stack's owner migrates back:
+
+    ```
+       O migrates E1 -> C       pauser revokes C           O migrates C -> E1
+       (normal migration,       C loses its role           (empty pool, C unused),
+       E1 keeps its role)                                  E1 still has its role
+     ──────┼──────────────────────────┼──────────────────────────┼──────────▶ time
+           t0                         t1                         t2
+    ```
+
+    Deposits work again at `t2` with no operator call and no administrator action. Conversely, a pauser who revokes the stack's original engine, the one named in `StackCreated`, after such a migration takes the role from a dormant engine and leaves the one in use untouched.
+
+    The paths through `Ex` and through a second factory require all of the following:
+
+    - an `OperatorEnabled` stack;
+    - a `requiredStackOwner` that is unset or equal to the stack's owner; and
+    - the factory operator deploying a candidate for that EarnVault, either after the revocation or, as part of a normal migration, before it.
+
+    Migrating back to a previous engine requires only an `OperatorEnabled` stack that has migrated at least once, which is the normal use of the migration path, and a stack owner willing to undo the revocation. No operator call is involved, and `requiredStackOwner` does not apply. The trust model treats stack owners as hostile.
+
+    **Remediations to Consider**
+
+    - Consider making `revokeEngine()` stop the stack rather than one engine: index every engine and migration candidate by the EarnVault it is bound to (`record.earnVault` is already stored for both), revoke all of them together, and reinstate them together. Recording revocation alone does not remove the role a previous engine still holds, since `migrateEngine()` never consults the factory.
+    - Consider also recording revocation against the EarnVault, rather than just the revoked engine. Clear that record on reinstatement, and check it in `_migrationOperator()` in place of the source engine's status.
+    - Consider keeping that record where every factory on the vault can read it, such as the role granter or registry, so that any newly named factory also refuses the EarnVault.
+  </field>
+  <field name="response">
+    Acknowledged with no contract change. revokeEngine revokes one engine, and an EarnVault's operator
+    chooses its engine, so the operator of an OperatorEnabled stack can move an empty revoked stack
+    onto another engine that holds the role. The contracts assume that the vault's administrator and
+    every stack's owner are the same timelock or multisig, which setRequiredStackOwner fixes when a
+    stack is built and when a candidate is finalized. Under that assumption only the account that
+    could reinstate a stack can undo its revocation.
+  </field>
+</item>
+
+<item>
+  <field name="topic">Access Control</field>
+  <field name="impact">low</field>
+  <field name="chance">low</field>
+  <field name="status">fixed</field>
+  <field name="commit">c805f902da7ce53f5f7caf90d4fa4e54ab8b0ad4</field>
+  <field name="content">
+    ## [L-1] Pending engines deployed by a replaced operator can still be finalized
+
+    In `VedaStackFactory.sol`, the `finalizeMigrationEngine()` function refuses a candidate whose deploying operator has since been replaced. This was added after the client's internal review, so that changing operators due to a leaked operator key also retires everything that compromised operator left pending:
+
+    ```solidity
+    address creator = record.creator;
+    if (creator != operator) revert CandidateOperatorReplaced(engine, creator, operator);
+    ```
+
+    Reference: [VedaStackFactory.sol#L429-430](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L429-L430)
+
+    However, `_finalizeStack()` function, which `finalizeStack()` uses to finish an engine from `deployEngine()`, has no equivalent check. It overwrites the recorded creator with the caller:
+
+    ```solidity
+    StackRecord storage record = _stacks[engine];
+    if (record.status != EngineStatus.Pending) revert EngineNotPending(engine);
+    ...
+    record.creator = msg.sender;
+    ```
+
+    Reference: [VedaStackFactory.sol#L729-778](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L729-L778)
+
+    An engine fixes its name, symbol and `maxRateAge` when it is deployed, and the deploying operator chooses all three. A pending engine left by a leaked key can therefore be finalized and authorized by the new operator with values the attacker chose. One example is a `maxRateAge` of `type(uint64).max`, which removes the Accountant rate freshness check on every deposit. Once finalized, `stack(engine).creator` names the new operator, so the record no longer shows who deployed it.
+
+    Job ids make this easier to hit. `engineOf` is keyed by the job id alone, not by the operator, and the documentation tells a caller that receives `JobAlreadyBuilt` to inspect that engine and adopt it:
+
+    ```solidity
+    address built = engineOf[jobId];
+    if (built != address(0)) revert JobAlreadyBuilt(jobId, built);
+    ```
+
+    Reference: [VedaStackFactory.sol#L699-700](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L699-L700)
+
+    If the operator service derives job ids predictably, for example from a customer order, a leaked key can deploy engines under the ids the service will use next. After the key is rotated, the service runs into those engines and is directed to finish them.
+
+    The incident procedure in the documentation asks pausers to discard every pending engine after a leak, which prevents this if it is followed completely. The stack's owner can also correct `maxRateAge` with `setMaxRateAge()` while deposits are paused. The issue is that a prior fix protects only the migration path.
+
+    **Remediations to Consider**
+
+    - Consider requiring `record.creator == operator` in `finalizeStack()`, as `finalizeMigrationEngine()` does, and not overwriting `record.creator` there.
+    - Consider mapping `engineOf` by the operator and the job id, so that a rotated operator starts with a fresh set of ids.
+  </field>
+</item>
+
+<item>
+  <field name="topic">Access Control</field>
+  <field name="impact">medium</field>
+  <field name="chance">low</field>
+  <field name="status">fixed</field>
+  <field name="commit">15a4ce67850f7cf89c21e8686ecd855215b0aa0c</field>
+  <field name="content">
+    ## [L-2] Administrator cannot restrict a stack's transfer policy
+
+    In `VedaStackFactory.sol` contract, `_finalizeStack()` function lets the administrator restrict one setting of a new stack, its owner, through `requiredStackOwner`. The EarnShare transfer policy is taken from the operator's call as given:
+
+    ```solidity
+    address required = requiredStackOwner;
+    if (required != address(0) && core.owner != required) revert StackOwnerNotAllowed(core.owner, required);
+    ...
+    if (newTransferPolicyAdmin != address(0)) {
+        if (core.transferPolicyId != 0) {
+            revert AmbiguousTransferPolicy(core.transferPolicyId, newTransferPolicyAdmin);
+        }
+        if (newTransferPolicyAdmin == address(this)) revert InvalidTransferPolicyAdmin(newTransferPolicyAdmin);
+        params.transferPolicyId = ITIP403PolicyCreator(TIP403_REGISTRY_ADDRESS)
+            .createPolicy(newTransferPolicyAdmin, WHITELIST_POLICY_TYPE);
+        ...
+    }
+    ```
+
+    Reference: [VedaStackFactory.sol#L736-757](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L736-L757)
+
+    A `transferPolicyId` of zero becomes the always-allow policy in `EarnFactory`. Any other id only has to exist, and a whitelist created here is administered by whichever account the operator names:
+
+    ```solidity
+    function _effectiveTransferPolicyId(uint64 requestedPolicyId) internal pure returns (uint64) {
+        return requestedPolicyId == 0 ? ALWAYS_ALLOW_POLICY_ID : requestedPolicyId;
+    }
+    ```
+
+    Reference: [EarnFactory.sol#L311-313](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/core/EarnFactory.sol#L311-L313)
+
+    The transfer policy is the setting that decides who can deposit into a stack. An engine's `bulkDeposit()` and `bulkWithdraw()` calls skip the Teller's `shareLockPeriod`, so any account a stack admits can deposit before an Accountant rate update and redeem right after it. The gain comes out of every other holder of the BoringVault, across all stacks and the vault's direct depositors. The stack's fees do not change this. `EarnFees` charges a share of positive accrual, so a fee only splits the attacker's gain with the fee recipient, and the other holders lose the same amount either way.
+
+    The documentation acknowledges that "a leaked operator key can still build such a stack for the required owner", and the natspec calls this "the whole reach of a leaked operator key". However, nothing in the factory lets the administrator reduce that reach. With `requiredStackOwner` set, a leaked or misused operator key can still finalize a stack for the required owner with `transferPolicyId` zero, or with a whitelist it administers, and open the timing exposure to any account. Pausers can revoke the stack afterwards, but only once they notice it.
+
+    Because `EarnFactory` renounces the EarnShare's `DEFAULT_ADMIN_ROLE` on deployment, the policy id cannot be changed later by anyone. This makes the choice at finalization final in both directions: an open policy cannot be closed, and a policy fixed by the administrator could not be removed by the stack's owner or the operator.
+
+    ```solidity
+    ITIP20IssuerAccess(earnShare).revokeRole(DEFAULT_ADMIN_ROLE, address(this));
+    ```
+
+    Reference: [EarnFactory.sol#L288](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/core/EarnFactory.sol#L288)
+
+    Note that restricting the policy limits who can time a rate update, not whether they can. Any member of an administrator-controlled whitelist can still deposit ahead of a post, so membership remains a trust decision, and preventing the timing itself still depends on Veda's side (a yield-streaming Accountant, tight Accountant change bounds, or pausing around updates).
+
+    A restriction on the transfer policy would also need to cover the migration path. `finalizeMigrationEngine()` grants the Engine role to a candidate bound to whatever contract the operator named as the target, and `_migrationOperator()` only asks that contract questions it answers itself:
+
+    ```solidity
+    if (target.engineMigrationMode() != EngineMigrationMode.OperatorEnabled) revert MigrationDisabled(earnVault);
+    ...
+    oldEngine = target.engine();
+    if (oldEngine.code.length == 0 || IEarnEngine(oldEngine).earnVault() != earnVault) {
+        revert InvalidMigrationSource(earnVault, oldEngine);
+    }
+    ...
+    owner = target.operator();
+    ```
+
+    Reference: [VedaStackFactory.sol#L790-801](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L790-L801)
+
+    A contract that is not an EarnVault can answer all of these, acting as its own source engine, and receive a role-holding engine bound to it. It then calls the engine's `deposit()` and `redeem()` directly on behalf of any account, with no EarnShare and therefore no transfer policy. The natspec accepts that the target is never proven to be an EarnVault, on the basis that such a candidate "is bounded like a fresh stack". That holds only while fresh stacks are not restricted further: a transfer-policy requirement in `_finalizeStack()` would not apply here. `requiredStackOwner` still does, since the target must report the required owner as its operator and that owner must finalize, but the trust model treats stack owners as hostile.
+
+    **Remediations to Consider**
+
+    - Consider adding an administrator-set `requiredTransferPolicyAdmin`, alongside `requiredStackOwner`. When it is set, require `newTransferPolicyAdmin == requiredTransferPolicyAdmin` in `_finalizeStack()`, so that every new stack gets a fresh whitelist administered by an account the administrator chose.
+    - Alternatively, consider requiring `core.transferPolicyId` to be one of an administrator-approved set of policies, and refusing zero while that set is in use.
+    - With either, consider accepting a migration target only when its current engine is recorded by this factory, or another named factory, as an active stack bound to that EarnVault (`_stacks[oldEngine].earnVault == earnVault`). This proves the target is an EarnVault built through the factory, and so carries the restricted policy. `EarnFactory` keeps no record of the vaults it deploys, so the factories' records are the available proof.
+  </field>
+</item>
+
+<item>
+  <field name="topic">Input Validation</field>
+  <field name="impact">low</field>
+  <field name="chance">low</field>
+  <field name="status">fixed</field>
+  <field name="commit">35e1cede58b1851bed29d218c64085c9603ac38b</field>
+  <field name="content">
+    ## [L-3] Steward can set itself as a forwarder's treasury and strand rescued tokens
+
+    In `VedaStackFactory.sol` contract, the constructor refuses a forwarder treasury equal to the forwarder owner when that owner is a `VedaForwarderSteward`, because the steward has no way to move tokens it holds:
+
+    ```solidity
+    // A steward cannot move tokens it holds, so surplus rescued to it would be stranded.
+    if (config.forwarderTreasury == config.forwarderOwner) {
+        revert InvalidFactoryWiring(config.forwarderTreasury);
+    }
+    ```
+
+    Reference: [VedaStackFactory.sol#L318-321](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L318-L321)
+
+    The steward's natspec states the same rule: "This contract cannot move tokens it holds, so it must never be a forwarder's treasury." However, this is only enforced for the treasury each forwarder starts with. In `VedaForwarderSteward.sol` contract, `setForwarderTreasury()` function forwards any address to the forwarder, and `VedaForwardingSolver.setTreasury()` only rejects the zero address:
+
+    ```solidity
+    function setForwarderTreasury(VedaForwardingSolver forwarder, address newTreasury) external onlyOwner {
+        forwarder.setTreasury(newTreasury);
+    }
+    ```
+
+    Reference: [VedaForwarderSteward.sol#L80-82](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaForwarderSteward.sol#L80-L82)
+
+    ```solidity
+    function setTreasury(address newTreasury) external onlyOwner {
+        if (newTreasury == address(0)) revert ZeroAddress();
+        emit TreasuryChanged(treasury, newTreasury);
+        treasury = newTreasury;
+    }
+    ```
+
+    Reference: [VedaForwardingSolver.sol#L212-216](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/VedaForwardingSolver.sol#L212-L216)
+
+    If the steward's owner points a forwarder's treasury at the steward, every later `rescue()` through the steward sends the forwarder's surplus to the steward, where it is permanently locked. The steward has no transfer or sweep function, so nothing can recover them.
+
+    The steward's owner is trusted and the value at risk is the forwarder's surplus, which the natspec describes as rounding dust, so this is a configuration mistake rather than an attack. It is raised because the invariant is already checked once and documented as one that must hold.
+
+    **Remediations to Consider**
+
+    - Consider rejecting `newTreasury == address(this)` in `VedaForwarderSteward.setForwarderTreasury()`, matching the factory's constructor check.
+  </field>
+</item>
+
+<item>
+  <field name="topic">Best Practices</field>
+  <field name="status">fixed</field>
+  <field name="commit">dd113b56c9d3b302d37087f408dda03e1480ec21</field>
+  <field name="content">
+    ## [I-1] Constructor code hash checks compare the config with itself
+
+    In `VedaStackFactory.sol` contract, the constructor checks the code hash of the `EarnFactory`, the engine deployer, the forwarder deployer and, when used, the forwarder steward:
+
+    ```solidity
+    // Each pinned contract is named by address and by the code hash its deployer states, which is
+    // what a reviewer compares with the release. The hashes cannot be wrong for these addresses.
+    _requireCodeHash(address(config.earnFactory), config.earnFactoryCodeHash);
+    _requireCodeHash(address(config.engineDeployer), config.engineDeployerCodeHash);
+    _requireCodeHash(address(config.forwarderDeployer), config.forwarderDeployerCodeHash);
+    ```
+
+    Reference: [VedaStackFactory.sol#L325-329](https://github.com/Veda-Labs/Earn-Vault/blob/eb0173b983031449fb99e5bcda12c4d7356149b6/src/earn/engines/veda/shared/VedaStackFactory.sol#L325-L329)
+
+    However, both the address and its expected hash come from the same `Config`, supplied by the same deployer. A deployer that passes a wrong or malicious contract also passes that contract's hash, and the check succeeds. It only catches a hash that does not match its own address, such as a typo. The stored `*CodeHash` immutables therefore record what was deployed rather than enforce what should have been, and they protect nothing unless someone compares them with the release hashes off chain. The same applies to `forwarderStewardCodeHash` at `VedaStackFactory#L317`. That hash also says nothing about the steward's `owner` or its initial solver list, which are constructor arguments of the steward and need to be checked separately.
+
+    **Remediations to Consider**
+
+    - Consider hard-coding the expected code hashes as constants for each release, so that the constructor enforces them, or
+    - Consider documenting that these fields are recorded for off-chain verification only, and listing the release hashes they must be compared with in the deployment procedure.
+  </field>
+</item>
