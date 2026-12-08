@@ -1,0 +1,76 @@
+<page
+  clientName="Veda Labs"
+  reportDate="December 8th, 2026"
+  auditTitle="Veda A-112"
+  auditVersion="1.0.0"
+  repoUrl="https://github.com/Veda-Labs/boring-vault-private"
+  layout="/library/audits/_layout.html"
+  issueSummaryFormat="legacy"
+  customRepoInfo
+>
+
+<content-for name="schedule">
+  The audit was performed by the Macro security team from December 4th to December 7th, 2026.
+</content-for>
+
+<content-for name="spec">
+  <ul>
+    <li>The description of <a href="{{page.repoUrl}}/pull/201" target="_blank" class="text-blue-500 hover:underline">PR 201</a>.</li>
+    <li>Source of Tempo’s <code>DirectPropAMM</code>, <code>ManagedDirectPropAMM</code>, <code>Settler</code> and <code>PoolFactory</code> at commit <code>151a835</code>.</li>
+  </ul>
+  <h2 id="tmaar">Trust Model, Assumptions, and Accepted Risks (TMAAR)</h2>
+    <template type="audit-markdown">
+        ### Tempo propAMM
+
+        `DirectPropAMMBufferHelper` and the decoder rely on Tempo’s pool, factory and settler at `151a835`. Sigma Prime reviewed the managed contracts and `DirectPropAMM` in 2026. Swaps are priced at each pair’s oracle, and the pool owner, controls the oracle and anchors, hooks, access lists, the settler, the pause and the inventory.
+
+        ### Strategist
+
+        Through `ManagedDirectPropAMMDecoderAndSanitizer`, a strategist can swap the vault’s assets on the pool, pair, direction and sponsor list a leaf binds, at the pool’s oracle price and always to the vault. Unlike the Teller’s buffer swaps, which the helper refuses while a pair hook is active, these swaps pay the pair’s hook fee if one is set (at most 10%).
+
+        ## Accepted Risks and Assumptions
+
+        - Idle first withdrawals pull the exact shortfall, so the buffered assets must transfer exact amounts.
+        - Shares are minted and burned at the accountant’s rate while the vault converts at the pool’s oracle price, so any gap between the two falls on all holders.
+    </template>
+</content-for>
+
+<content-for name="repo-info">
+  <ul>
+    <li class="break-words break-all">
+      <b>Repository:</b>
+      <a href="{{page.repoUrl}}" target="_blank" class="text-blue-500 hover:underline">boring-vault-private</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Pull Request:</b>
+      <a href="{{page.repoUrl}}/pull/201" target="_blank" class="text-blue-500 hover:underline">PR 201</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Commit Hash (initial):</b>
+      <code>d77453bd8369c26d8af86a9a98ec13ab9189c5e5</code>
+    </li>
+    <li class="break-words break-all">
+      <b>Pull Request (fixes):</b>
+      <a href="{{page.repoUrl}}/pull/208" target="_blank" class="text-blue-500 hover:underline">PR 208</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Commit Hash (final):</b>
+      <code>003736d23833ecc1842a998ba5fba26844df926b</code>
+    </li>
+  </ul>
+</content-for>
+
+<content-for name="source-code">
+  <p>Specifically, we audited the changes the pull request makes to the following files. Files added by the pull request were reviewed in full. The hashes below correspond to the final commit, which includes the fixes reviewed after the audit.</p>
+
+  <template type="file-hashes">
+    211b10cd116cb972d9be58c12b5977f318e9971530c1e62d9381a57a8e8aca9d  src/base/Roles/DirectPropAMMBufferHelper.sol
+    973ce2011b6e93a11f8cb54a7c5fdbbca8f1186a08da0fa477e2ee31cd8d42d8  src/base/DecodersAndSanitizers/Protocols/ManagedDirectPropAMMDecoderAndSanitizer.sol
+    cf09c048e2ed9165394733d4b6eec0dce9990432568d73c6c1abfa0d8e8bf5d2  src/base/Roles/AaveV3BufferHelper.sol
+    e87268e71436559e2ed941ea7f416ff59c26759276e507137597e8e06bceeffe  src/base/Roles/ERC4626BufferHelper.sol
+    1247f356dc6afa667437d51fd1a6112565dcbd3d167f29bb3a95815abf17bdc3  src/base/Roles/MorphoMarketBufferHelper.sol
+    9fec7ff1f7a82996248fc76fd4c42a7b01ad104ac0e466d8aa445808a9c85c52  src/base/Roles/HastraPrimeBufferHelper.sol
+  </template>
+</content-for>
+
+</page>

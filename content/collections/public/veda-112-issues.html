@@ -1,0 +1,39 @@
+<item>
+  <field name="topic">Protocol Design</field>
+  <field name="impact">low</field>
+  <field name="chance">low</field>
+  <field name="status">fixed</field>
+  <field name="commit">003736d23833ecc1842a998ba5fba26844df926b</field>
+  <field name="content">
+    ## [L-1] Deposits on v1 and standalone pools skip the reverse quote check
+
+    In `DirectPropAMMBufferHelper.sol` contract, `getDepositManageCall()` function checks that the pool can quote the exit direction before investing a deposit, but only when the helper swaps through a settler (for factory managed pools).
+
+    ```solidity
+    if (settler != address(0)) {
+        // Check the same quote a withdrawal of this deposit would need from an empty quote buffer.
+        // Only the owner may recover a stale exit anchor. A deposit must never advance it.
+        IManagedDirectPropAMM(address(pool)).quoteExactOutput(pairIndex, vault, true, amount);
+    }
+    ```
+
+    **Reference:** DirectPropAMMBufferHelper#L144-148
+
+    However, v1 `DirectPropAMM` and standalone managed pools also behave with similar price anchors for deposit/withdrawal and the helper does not implement this reverse quote check.
+
+    On those pools, a deposit made while the exit anchor is stale still mints shares, and its withdrawal reverts until the pool owner recovers the anchor (on v1 only while the pool is paused). No value is lost, but new deposits keep entering a vault whose exits are frozen, which is what the check prevents on factory pools.
+
+    ### Remediations to Consider
+
+    Consider implementing the reverse quote on every pool type the helper supports. Alternatively consider documenting that on v1 and standalone pools the helper can accept deposits while the exit anchor is stale.
+  </field>
+</item>
+<item>
+  <field name="topic">Trust Model</field>
+  <field name="status">ack</field>
+  <field name="content">
+    ## [I-1] Settler validation relies on selfreports
+
+    In `DirectPropAMMBufferHelper.sol` contract, for factory managed pools the constructor sets the pool’s current settler address, first checking the settler’s implementation and factory addresses match the factory ones. Those two values come from the settler itself, so any contract that returns them correctly passes these checks, including a version with different code, as expected. The settler the vault uses is the one the pool owner selected when the helper was deployed. Since the pool owner is already trusted with every buffered swap’s price, this doesn’t widen the trust model as long as the settler is verified before the Teller switches to the new helper.
+  </field>
+</item>
