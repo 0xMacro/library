@@ -1,0 +1,64 @@
+<page
+  clientName="Veda Labs"
+  reportDate="December 15th, 2026"
+  auditTitle="Veda A-113"
+  auditVersion="1.0.0"
+  repoUrl="https://github.com/Veda-Labs/boring-vault-private"
+  layout="/library/audits/_layout.html"
+  issueSummaryFormat="legacy"
+  customRepoInfo
+>
+
+<content-for name="schedule">
+  The audit was performed by the Macro security team on December 15th, 2026.
+</content-for>
+
+<content-for name="spec">
+  <ul>
+    <li>The description of <a href="{{page.repoUrl}}/pull/202" target="_blank" class="text-blue-500 hover:underline">PR 202</a>.</li>
+    <li>Source of Nest’s <code>ComplianceProxy</code> and <code>NestVaultCore</code> at commit <code>a42e58c</code>.</li>
+    <li>Nest’s nTBILL integration guide.</li>
+  </ul>
+  <h2 id="tmaar">Trust Model, Assumptions, and Accepted Risks (TMAAR)</h2>
+    <template type="audit-markdown">
+        ### Nest
+
+        The decoder relies on Nest’s `ComplianceProxy` and `NestVault` at `a42e58c`, which were outside the scope of this audit. Nest’s authority decides which callers may use these functions. Nest’s accountant sets the rate, and Nest’s admins control fees, pausing and the fulfillment of pending redemptions.
+
+        ### Strategist
+
+        Through `NestVaultDecoderAndSanitizer`, a strategist can mint nTBILL through the `ComplianceProxy` for the asset, receiver and NestVault that a leaf binds. The number of shares is not bound; the assets spent are limited by the ERC-20 approval given to the proxy. The Predicate compliance proof is supplied when the transaction is built, and Nest checks it against the calling vault. The strategist can also request, reduce, claim and instantly redeem on the NestVault, with the controller, owner and receiver bound by the leaf.
+
+        ## Accepted Risks and Assumptions
+
+        - `instantRedeem()` has no minimum output, so the vault receives whatever the redemption is worth after fees at Nest’s rate when it runs.
+        - Pending redemptions settle only when Nest fulfills them.
+    </template>
+</content-for>
+
+<content-for name="repo-info">
+  <ul>
+    <li class="break-words break-all">
+      <b>Repository:</b>
+      <a href="{{page.repoUrl}}" target="_blank" class="text-blue-500 hover:underline">boring-vault-private</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Pull Request:</b>
+      <a href="{{page.repoUrl}}/pull/202" target="_blank" class="text-blue-500 hover:underline">PR 202</a>
+    </li>
+    <li class="break-words break-all">
+      <b>Commit Hash:</b>
+      <code>44e9ff789c0f03893aa6bba0211786922716c221</code>
+    </li>
+  </ul>
+</content-for>
+
+<content-for name="source-code">
+  <p>Specifically, we audited the following contract:</p>
+
+  <template type="file-hashes">
+    7e2e38fbac47f84a1504f51cb298120a3d3d8720804fc881f215b65756a60427  src/base/DecodersAndSanitizers/Protocols/NestVaultDecoderAndSanitizer.sol
+  </template>
+</content-for>
+
+</page>
